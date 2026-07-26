@@ -1497,11 +1497,19 @@ bool TextPrimitive::Impl::ensureGlyph(const ShapedGlyph& shaped) {
     const bool colorBitmap = bitmap.pixel_mode == FT_PIXEL_MODE_BGRA;
     glyph.colored = colorBitmap;
     glyph.xOffset = static_cast<float>(slot->bitmap_left) * face.glyphScale;
-    glyph.yOffset = ascent_ - static_cast<float>(slot->bitmap_top) * face.glyphScale;
+    // yOffset is baseline-relative: the shared atlas cache hands this Glyph to
+    // every primitive that uses the same face+size, and those primitives can
+    // have different primary fonts (different ascent). Embedding this
+    // primitive's ascent here would pin fallback glyphs to the wrong baseline
+    // elsewhere; the consumer adds its own ascent when laying out.
+    glyph.yOffset = -static_cast<float>(slot->bitmap_top) * face.glyphScale;
     glyph.width = static_cast<float>(bitmap.width) * face.glyphScale;
     glyph.height = static_cast<float>(bitmap.rows) * face.glyphScale;
     if (colorBitmap && face.colored) {
-        glyph.yOffset = ascent_ - descent_ - glyph.height;
+        // Bitmap-strike emoji report unreliable bitmap_top; rest the glyph on
+        // its own face's descender line (face metrics, not primitive metrics,
+        // so the cached value stays primitive-independent).
+        glyph.yOffset = -glyph.height - face.descent;
     }
 
     if (bitmap.width == 0 || bitmap.rows == 0 || !bitmap.buffer) {
@@ -1634,22 +1642,14 @@ void TextPrimitive::Impl::rebuildVertices() {
     const float lineHeight = style_.lineHeight > 0.0f ? style_.lineHeight : style_.fontSize * 1.2f;
     float blockYOffset = 0.0f;
     if (style_.verticalAlign == VerticalAlign::Center) {
-        float inkTop = std::numeric_limits<float>::max();
-        float inkBottom = std::numeric_limits<float>::lowest();
-        for (size_t lineIndex = 0; lineIndex < lines_.size(); ++lineIndex) {
-            const Line& line = lines_[lineIndex];
-            if (!line.hasInk) {
-                continue;
-            }
-            const float lineY = static_cast<float>(lineIndex) * lineHeight;
-            inkTop = std::min(inkTop, lineY + line.inkTop);
-            inkBottom = std::max(inkBottom, lineY + line.inkBottom);
-        }
-        if (inkTop <= inkBottom) {
-            blockYOffset = -(inkTop + inkBottom) * 0.5f;
-        } else {
-            blockYOffset = -measuredSize_.y * 0.5f;
-        }
+        // Center the line box, not the ink box. Ink centering shifts each
+        // primitive by its own glyph extents, so pieces of the same visual
+        // line rendered as separate primitives (markdown segments, mixed
+        // scripts, bare punctuation) land on different baselines — a lone
+        // "，" floats to mid-height while tall glyphs stay put. Line-box
+        // centering keeps a common baseline whenever font and lineHeight
+        // match, which is the CSS behavior.
+        blockYOffset = -measuredSize_.y * 0.5f;
     } else if (style_.verticalAlign == VerticalAlign::Bottom) {
         blockYOffset = -measuredSize_.y;
     }
@@ -1678,7 +1678,7 @@ void TextPrimitive::Impl::rebuildVertices() {
         for (const LaidOutGlyph& laidOut : line.glyphs) {
             const Glyph& glyph = laidOut.glyph;
             float x0 = lineX + laidOut.x + glyph.xOffset;
-            float y0 = lineY + laidOut.y + glyph.yOffset;
+            float y0 = lineY + laidOut.y + ascent_ + glyph.yOffset;
             if (snapToPixels) {
                 x0 = std::round(x0);
                 y0 = std::round(y0);
@@ -1764,7 +1764,7 @@ void TextPrimitive::Impl::appendShapedGlyphToLine(Line& line, const ShapedGlyph&
     const Glyph* glyph = findGlyph(shaped.key);
     if (glyph && shaped.key != 0 && shaped.codepoint != ' ' && shaped.codepoint != '\t') {
         line.glyphs.push_back({*glyph, cursorX + shaped.xOffset, shaped.yOffset});
-        const float top = shaped.yOffset + glyph->yOffset;
+        const float top = shaped.yOffset + ascent_ + glyph->yOffset;
         const float bottom = top + glyph->height;
         if (!line.hasInk) {
             line.inkTop = top;

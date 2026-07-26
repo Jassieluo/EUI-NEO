@@ -437,7 +437,9 @@ private:
     float y_ = 0.0f;
     float inset_ = 12.0f;
     float fontSize_ = 17.0f;
-    std::string fontFamily_ = "monospace";
+    // Empty = the app's default UI font. Code-style inputs opt into
+    // .fontFamily("monospace") explicitly.
+    std::string fontFamily_;
     bool hasX_ = false;
     bool hasY_ = false;
 };

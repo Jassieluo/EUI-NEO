@@ -15,6 +15,8 @@ public:
     struct Glyph {
         float advance = 0.0f;
         float xOffset = 0.0f;
+        // Baseline-relative top of the bitmap. Shared across primitives via
+        // the atlas cache, so it must never embed a primitive's own ascent.
         float yOffset = 0.0f;
         float width = 0.0f;
         float height = 0.0f;
