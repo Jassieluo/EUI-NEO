@@ -204,14 +204,26 @@ inline float estimateMarkdownTextHeight(const std::string& text, float width, fl
     return static_cast<float>(std::max(1, lines)) * safeLineHeight;
 }
 
-inline std::vector<std::string> splitMarkdownTextForLayout(const std::string& text) {
-    std::vector<std::string> parts;
+// A wrappable token plus whether the source text had whitespace before it.
+// Word gaps are re-inserted only where spaceBefore is true, so CJK text —
+// which is split per codepoint purely for line breaking — stays tightly set.
+struct MarkdownLayoutToken {
+    std::string text;
+    bool spaceBefore = false;
+};
+
+inline std::vector<MarkdownLayoutToken> splitMarkdownTextForLayout(const std::string& text) {
+    std::vector<MarkdownLayoutToken> parts;
+    bool pendingSpace = false;
     std::size_t begin = 0;
     while (begin < text.size()) {
         const unsigned char first = static_cast<unsigned char>(text[begin]);
         if (std::isspace(first) != 0) {
             if (text[begin] == '\n') {
-                parts.push_back("\n");
+                parts.push_back({"\n", false});
+                pendingSpace = false;
+            } else {
+                pendingSpace = true;
             }
             ++begin;
             continue;
@@ -222,7 +234,8 @@ inline std::vector<std::string> splitMarkdownTextForLayout(const std::string& te
             while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) {
                 ++end;
             }
-            parts.push_back(text.substr(begin, end - begin));
+            parts.push_back({text.substr(begin, end - begin), pendingSpace});
+            pendingSpace = false;
             begin = end;
             continue;
         }
@@ -235,7 +248,8 @@ inline std::vector<std::string> splitMarkdownTextForLayout(const std::string& te
             }
             ++end;
         }
-        parts.push_back(text.substr(begin, end - begin));
+        parts.push_back({text.substr(begin, end - begin), pendingSpace});
+        pendingSpace = false;
         begin = end;
     }
     return parts;
@@ -918,7 +932,7 @@ private:
             return detail::measureMarkdownTextWidth(text, fontFamily, runFontSize, weight) + padding;
         };
 
-        auto pushFittingSegment = [&](detail::MarkdownRun run, std::string text) {
+        auto pushFittingSegment = [&](detail::MarkdownRun run, std::string text, bool spaceBefore) {
             if (text.empty()) {
                 return;
             }
@@ -930,57 +944,68 @@ private:
             }
             const bool chip = runIsChip(run);
             const float segmentWidth = estimateInlineSegmentWidth(run, text, width, fontSize, heading, style);
-            if (hasLineItem && width > 0.0f && cursorX + gap + segmentWidth > width) {
+            const float lead = spaceBefore ? gap : 0.0f;
+            if (hasLineItem && width > 0.0f && cursorX + lead + segmentWidth > width) {
                 cursorX = 0.0f;
                 cursorY += lineHeight;
                 hasLineItem = false;
             }
             if (hasLineItem) {
-                cursorX += gap;
+                cursorX += lead;
             }
             segments.push_back({std::move(run), std::move(text), cursorX, cursorY, segmentWidth, chip});
             cursorX += segmentWidth;
             hasLineItem = true;
         };
 
-        auto pushSegment = [&](const detail::MarkdownRun& run, const std::string& text) {
+        auto pushSegment = [&](const detail::MarkdownRun& run, const std::string& text, bool spaceBefore) {
             if (text.empty()) {
                 return;
             }
             if (text == "\n" || width <= 0.0f || rawSegmentWidth(run, text) <= width) {
-                pushFittingSegment(run, text);
+                pushFittingSegment(run, text, spaceBefore);
                 return;
             }
 
             std::string chunk;
+            bool chunkSpaceBefore = spaceBefore;
             for (const std::string& part : detail::splitMarkdownTextIntoCodepoints(text)) {
                 if (part.empty()) {
                     continue;
                 }
                 const std::string next = chunk + part;
                 if (!chunk.empty() && rawSegmentWidth(run, next) > width) {
-                    pushFittingSegment(run, chunk);
+                    pushFittingSegment(run, chunk, chunkSpaceBefore);
+                    chunkSpaceBefore = false;
                     chunk.clear();
                 }
                 chunk += part;
             }
             if (!chunk.empty()) {
-                pushFittingSegment(run, chunk);
+                pushFittingSegment(run, chunk, chunkSpaceBefore);
             }
         };
 
+        bool previousRunEndedWithSpace = false;
         for (const detail::MarkdownRun& run : runs) {
             const std::string text = detail::displayText(run);
             if (text.empty()) {
                 continue;
             }
             if (runIsChip(run)) {
-                pushSegment(run, text);
+                // Chips are visual badges; keep breathing room on both sides.
+                pushSegment(run, text, true);
+                previousRunEndedWithSpace = true;
                 continue;
             }
-            for (const std::string& part : detail::splitMarkdownTextForLayout(text)) {
-                pushSegment(run, part);
+            bool firstToken = true;
+            for (const detail::MarkdownLayoutToken& token : detail::splitMarkdownTextForLayout(text)) {
+                pushSegment(run, token.text,
+                            token.spaceBefore || (firstToken && previousRunEndedWithSpace));
+                firstToken = false;
             }
+            const unsigned char last = static_cast<unsigned char>(text.back());
+            previousRunEndedWithSpace = std::isspace(last) != 0 && text.back() != '\n';
         }
 
         outHeight = segments.empty() ? lineHeight : cursorY + lineHeight;

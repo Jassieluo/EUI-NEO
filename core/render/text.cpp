@@ -1664,10 +1664,25 @@ void TextPrimitive::Impl::rebuildVertices() {
         }
 
         const float lineY = position_.y + blockYOffset + static_cast<float>(lineIndex) * lineHeight;
+        const bool hasLegacyTransform =
+            std::fabs(transform_.translate.x) > 0.0001f ||
+            std::fabs(transform_.translate.y) > 0.0001f ||
+            std::fabs(transform_.scale.x - 1.0f) > 0.0001f ||
+            std::fabs(transform_.scale.y - 1.0f) > 0.0001f ||
+            std::fabs(transform_.rotate) > 0.0001f;
+        // Static text: snap each glyph's quad origin to whole pixels so the
+        // linearly-filtered atlas is sampled 1:1 instead of being smeared
+        // across neighbouring pixels. Transformed text keeps exact positions.
+        const bool snapToPixels = !hasTransformMatrix_ && !hasLegacyTransform &&
+                                  std::fabs(visualScale_ - 1.0f) <= 0.0001f;
         for (const LaidOutGlyph& laidOut : line.glyphs) {
             const Glyph& glyph = laidOut.glyph;
-            const float x0 = lineX + laidOut.x + glyph.xOffset;
-            const float y0 = lineY + laidOut.y + glyph.yOffset;
+            float x0 = lineX + laidOut.x + glyph.xOffset;
+            float y0 = lineY + laidOut.y + glyph.yOffset;
+            if (snapToPixels) {
+                x0 = std::round(x0);
+                y0 = std::round(y0);
+            }
             const float x1 = x0 + glyph.width;
             const float y1 = y0 + glyph.height;
             const float colored = glyph.colored ? 1.0f : 0.0f;
@@ -1681,11 +1696,7 @@ void TextPrimitive::Impl::rebuildVertices() {
                 p1 = core::transformPoint(transformMatrix_, p1.x, p1.y);
                 p2 = core::transformPoint(transformMatrix_, p2.x, p2.y);
                 p3 = core::transformPoint(transformMatrix_, p3.x, p3.y);
-            } else if (std::fabs(transform_.translate.x) > 0.0001f ||
-                std::fabs(transform_.translate.y) > 0.0001f ||
-                std::fabs(transform_.scale.x - 1.0f) > 0.0001f ||
-                std::fabs(transform_.scale.y - 1.0f) > 0.0001f ||
-                std::fabs(transform_.rotate) > 0.0001f) {
+            } else if (hasLegacyTransform) {
                 const Vec2 origin{
                     transformFrame_.x + transformFrame_.width * transform_.origin.x,
                     transformFrame_.y + transformFrame_.height * transform_.origin.y
