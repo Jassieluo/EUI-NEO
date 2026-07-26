@@ -463,12 +463,12 @@ bool loadFontFace(const std::string& path, float fontSize, FontFace& face) {
     }
 
     const bool emojiFont = isEmojiFontPath(path);
-    float pixelHeightScale = 1.0f;
-    if (loadedFace->units_per_EM > 0 && loadedFace->ascender != loadedFace->descender) {
-        const float designHeight = static_cast<float>(loadedFace->ascender - loadedFace->descender);
-        pixelHeightScale = static_cast<float>(loadedFace->units_per_EM) / designHeight;
-    }
-    const float scaledFontSize = std::max(1.0f, fontSize * pixelHeightScale);
+    // Standard font-size semantics: fontSize is the em size, exactly as CSS
+    // and native toolkits treat it. Normalizing by the design height instead
+    // (units_per_EM / (ascender - descender)) shrank fonts with tall line
+    // boxes — CJK faces rendered ~25% smaller than requested, which pushed
+    // UI text below the legibility floor and made it look blurry.
+    const float scaledFontSize = std::max(1.0f, fontSize);
 
     FT_Error sizeError = 1;
     float glyphScale = 1.0f;
